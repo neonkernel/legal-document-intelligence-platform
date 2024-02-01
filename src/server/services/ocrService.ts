@@ -103,3 +103,107 @@ class OCRService {
         const filteredWords = data.words.filter(
           word => word.confidence >= config.ocrConfidenceThreshold
         );
+
+        const result: OCRResult = {
+          text: data.text.trim(),
+          confidence: data.confidence,
+          words: filteredWords.map(word => ({
+            text: word.text,
+            confidence: word.confidence,
+            bbox: {
+              x0: word.bbox.x0,
+              y0: word.bbox.y0,
+              x1: word.bbox.x1,
+              y1: word.bbox.y1
+            }
+          }))
+        };
+
+        const processingTime = Date.now() - startTime;
+        logger.info('OCR extraction completed', {
+          processingTime: `${processingTime}ms`,
+          confidence: result.confidence,
+          textLength: result.text.length,
+          wordsExtracted: result.words.length
+        });
+
+        return result;
+      } finally {
+        this.releaseWorker(worker);
+      }
+    } catch (error) {
+      logger.error('OCR extraction failed:', {
+        error: error instanceof Error ? error.message : String(error),
+        mimeType,
+        bufferSize: buffer.length
+      });
+      throw new Error(`OCR extraction failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private async preprocessImage(buffer: Buffer, mimeType: string): Promise<Buffer> {
+    try {
+      // Convert to grayscale and enhance contrast for better OCR
+      const processedBuffer = await sharp(buffer)
+        .grayscale()
+        .normalize() // Auto-enhance contrast
+        .sharpen() // Sharpen text
+        .png() // Convert to PNG for consistent processing
+        .toBuffer();
+
+      logger.debug('Image preprocessing completed', {
+        originalSize: buffer.length,
+        processedSize: processedBuffer.length,
+        mimeType
+      });
+
+      return processedBuffer;
+    } catch (error) {
+      logger.warn('Image preprocessing failed, using original buffer:', error);
+      return buffer;
+    }
+  }
+
+  public async extractTextFromPDF(buffer: Buffer): Promise<OCRResult> {
+    // For PDF files, we would typically use pdf2pic or similar to convert to images first
+    // This is a simplified implementation that assumes the PDF is already converted to an image
+    logger.info('Processing PDF for OCR extraction');
+    
+    try {
+      return await this.extractTextFromImage(buffer, 'application/pdf');
+    } catch (error) {
+      logger.error('PDF OCR extraction failed:', error);
+      throw new Error(`PDF OCR extraction failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  public async cleanup(): Promise<void> {
+    logger.info('Cleaning up OCR workers');
+    
+    const terminationPromises = Array.from(this.workers.values()).map(worker => 
+      worker.terminate()
+    );
+    
+    await Promise.all(terminationPromises);
+    
+    this.workers.clear();
+    this.workerQueue.length = 0;
+    
+    logger.info('OCR service cleanup completed');
+  }
+
+  public getStats(): { activeWorkers: number; queuedWorkers: number } {
+    return {
+      activeWorkers: this.workers.size,
+      queuedWorkers: this.workerQueue.length
+    };
+  }
+}
+
+export const ocrService = new OCRService();
+
+// Cleanup on process exit
+process.on('SIGTERM', () => ocrService.cleanup());
+process.on('SIGINT', () => ocrService.cleanup());
+
+export default ocrService;
