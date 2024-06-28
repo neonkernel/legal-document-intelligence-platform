@@ -132,3 +132,136 @@ Text: ${text.substring(0, 8000)}...
 Provide a detailed analysis in JSON format:
 {
   "summary": "2-3 paragraph summary of the document",
+  "keyPoints": ["list of 3-5 key points or provisions"],
+  "parties": ["list of parties mentioned in the document"],
+  "dates": ["list of important dates mentioned"],
+  "amounts": ["list of monetary amounts or financial terms"]
+}
+
+Focus on legal significance, obligations, rights, and important terms.
+`;
+
+      const completion = await this.openai.chat.completions.create({
+        model: config.openaiModel,
+        messages: [
+          {
+            role: 'system',
+            content: 'You are a legal document analyst. Provide accurate, detailed summaries focusing on legal implications and key provisions.'
+          },
+          {
+            role: 'user',
+            content: prompt
+          }
+        ],
+        temperature: 0.2,
+        max_tokens: 1500
+      });
+
+      const responseContent = completion.choices[0].message.content;
+      if (!responseContent) {
+        throw new Error('No response content from OpenAI');
+      }
+
+      const summary = JSON.parse(responseContent) as DocumentSummary;
+      
+      logger.info('Document summarization completed', {
+        fileName,
+        summaryLength: summary.summary.length,
+        keyPointsCount: summary.keyPoints.length
+      });
+
+      return summary;
+    } catch (error) {
+      logger.error('Document summarization failed:', {
+        fileName,
+        error: error instanceof Error ? error.message : String(error)
+      });
+      
+      throw new Error(`Summarization failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  public async extractEntities(text: string): Promise<EntityExtraction> {
+    logger.info('Starting entity extraction', { textLength: text.length });
+
+    try {
+      const prompt = `
+Extract key entities from this legal document text.
+
+Text: ${text.substring(0, 6000)}...
+
+Extract and categorize entities in JSON format:
+{
+  "people": ["names of individuals"],
+  "organizations": ["company names, law firms, institutions"],
+  "locations": ["addresses, cities, states, countries"],
+  "dates": ["dates in various formats"],
+  "amounts": ["monetary amounts, percentages, quantities"],
+  "legalTerms": ["important legal terms, clauses, references"]
+}
+
+Focus on accuracy and relevance. Include variations of the same entity only once.
+`;
+
+      const completion = await this.openai.chat.completions.create({
+        model: config.openaiModel,
+        messages: [
+          {
+            role: 'system',
+            content: 'You are an expert in legal document analysis and named entity recognition. Extract relevant entities accurately.'
+          },
+          {
+            role: 'user',
+            content: prompt
+          }
+        ],
+        temperature: 0.1,
+        max_tokens: 1000
+      });
+
+      const responseContent = completion.choices[0].message.content;
+      if (!responseContent) {
+        throw new Error('No response content from OpenAI');
+      }
+
+      const entities = JSON.parse(responseContent) as EntityExtraction;
+      
+      logger.info('Entity extraction completed', {
+        peopleCount: entities.people.length,
+        organizationsCount: entities.organizations.length,
+        locationsCount: entities.locations.length,
+        datesCount: entities.dates.length,
+        amountsCount: entities.amounts.length,
+        legalTermsCount: entities.legalTerms.length
+      });
+
+      return entities;
+    } catch (error) {
+      logger.error('Entity extraction failed:', {
+        error: error instanceof Error ? error.message : String(error)
+      });
+      
+      throw new Error(`Entity extraction failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  public async generateSemanticEmbedding(text: string): Promise<number[]> {
+    try {
+      // Use a smaller chunk for embedding to stay within token limits
+      const textChunk = text.substring(0, 8000);
+      
+      const response = await this.openai.embeddings.create({
+        model: 'text-embedding-3-small',
+        input: textChunk
+      });
+
+      return response.data[0].embedding;
+    } catch (error) {
+      logger.error('Embedding generation failed:', error);
+      throw new Error(`Embedding generation failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+}
+
+export const aiService = new AIService();
+export default aiService;
