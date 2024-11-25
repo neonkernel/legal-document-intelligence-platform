@@ -152,3 +152,157 @@ class ElasticsearchService {
         analysis: {
           analyzer: {
             legal_analyzer: {
+              tokenizer: 'standard',
+              filter: [
+                'lowercase',
+                'stop',
+                'porter_stem'
+              ]
+            }
+          }
+        }
+      }
+    };
+
+    await this.client.indices.create({
+      index: this.indexName,
+      body: indexMapping
+    });
+  }
+
+  public async indexDocument(documentData: any): Promise<string> {
+    try {
+      const response = await this.client.index({
+        index: this.indexName,
+        body: documentData,
+        refresh: 'true' // Make document immediately searchable
+      });
+
+      logger.info('Document indexed successfully', {
+        documentId: response.body._id,
+        title: documentData.title
+      });
+
+      return response.body._id;
+    } catch (error) {
+      logger.error('Failed to index document:', {
+        error: error instanceof Error ? error.message : String(error),
+        documentTitle: documentData.title
+      });
+      throw error;
+    }
+  }
+
+  public async searchDocuments(options: SearchOptions): Promise<{
+    documents: DocumentSearchResult[];
+    total: number;
+    page: number;
+    totalPages: number;
+  }> {
+    const {
+      query,
+      category,
+      subcategory,
+      dateFrom,
+      dateTo,
+      uploadedBy,
+      page = 1,
+      limit = 20,
+      sortBy = 'relevance',
+      sortOrder = 'desc'
+    } = options;
+
+    try {
+      const searchBody: any = {
+        query: {
+          bool: {
+            must: [
+              {
+                multi_match: {
+                  query: query,
+                  fields: ['title^2', 'content', 'extractedEntities.*'],
+                  type: 'best_fields',
+                  fuzziness: 'AUTO'
+                }
+              }
+            ],
+            filter: []
+          }
+        },
+        highlight: {
+          fields: {
+            title: {},
+            content: {
+              fragment_size: 200,
+              number_of_fragments: 3
+            }
+          }
+        },
+        from: (page - 1) * limit,
+        size: limit
+      };
+
+      // Add filters
+      if (category) {
+        searchBody.query.bool.filter.push({ term: { category } });
+      }
+      if (subcategory) {
+        searchBody.query.bool.filter.push({ term: { subcategory } });
+      }
+      if (uploadedBy) {
+        searchBody.query.bool.filter.push({ term: { uploadedBy } });
+      }
+      if (dateFrom || dateTo) {
+        const dateRange: any = {};
+        if (dateFrom) dateRange.gte = dateFrom;
+        if (dateTo) dateRange.lte = dateTo;
+        searchBody.query.bool.filter.push({
+          range: { uploadedAt: dateRange }
+        });
+      }
+
+      // Add sorting
+      if (sortBy !== 'relevance') {
+        searchBody.sort = [];
+        switch (sortBy) {
+          case 'date':
+            searchBody.sort.push({ uploadedAt: { order: sortOrder } });
+            break;
+          case 'title':
+            searchBody.sort.push({ 'title.keyword': { order: sortOrder } });
+            break;
+        }
+      }
+
+      const response = await this.client.search({
+        index: this.indexName,
+        body: searchBody
+      });
+
+      const hits = response.body.hits;
+      const documents: DocumentSearchResult[] = hits.hits.map((hit: any) => ({
+        id: hit._id,
+        title: hit._source.title,
+        content: hit._source.content,
+        category: hit._source.category,
+        subcategory: hit._source.subcategory,
+        uploadedBy: hit._source.uploadedBy,
+        uploadedAt: hit._source.uploadedAt,
+        score: hit._score,
+        highlights: hit.highlight
+      }));
+
+      const total = hits.total.value;
+      const totalPages = Math.ceil(total / limit);
+
+      logger.info('Document search completed', {
+        query,
+        total,
+        page,
+        resultsCount: documents.length
+      });
+
+      return {
+        documents,
+        total,
+        page,
