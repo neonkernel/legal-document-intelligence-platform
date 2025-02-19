@@ -306,3 +306,156 @@ class ElasticsearchService {
         documents,
         total,
         page,
+        totalPages
+      };
+    } catch (error) {
+      logger.error('Document search failed:', {
+        query,
+        error: error instanceof Error ? error.message : String(error)
+      });
+      throw error;
+    }
+  }
+
+  public async semanticSearch(embedding: number[], options: Omit<SearchOptions, 'query'>): Promise<{
+    documents: DocumentSearchResult[];
+    total: number;
+    page: number;
+    totalPages: number;
+  }> {
+    const { page = 1, limit = 20 } = options;
+
+    try {
+      const searchBody = {
+        knn: {
+          field: 'embedding',
+          query_vector: embedding,
+          k: limit,
+          num_candidates: limit * 10
+        },
+        from: (page - 1) * limit,
+        size: limit
+      };
+
+      const response = await this.client.search({
+        index: this.indexName,
+        body: searchBody
+      });
+
+      const hits = response.body.hits;
+      const documents: DocumentSearchResult[] = hits.hits.map((hit: any) => ({
+        id: hit._id,
+        title: hit._source.title,
+        content: hit._source.content.substring(0, 500) + '...',
+        category: hit._source.category,
+        subcategory: hit._source.subcategory,
+        uploadedBy: hit._source.uploadedBy,
+        uploadedAt: hit._source.uploadedAt,
+        score: hit._score
+      }));
+
+      const total = hits.total.value;
+      const totalPages = Math.ceil(total / limit);
+
+      logger.info('Semantic search completed', {
+        total,
+        page,
+        resultsCount: documents.length
+      });
+
+      return {
+        documents,
+        total,
+        page,
+        totalPages
+      };
+    } catch (error) {
+      logger.error('Semantic search failed:', error);
+      throw error;
+    }
+  }
+
+  public async deleteDocument(documentId: string): Promise<void> {
+    try {
+      await this.client.delete({
+        index: this.indexName,
+        id: documentId,
+        refresh: 'true'
+      });
+
+      logger.info('Document deleted from Elasticsearch', { documentId });
+    } catch (error) {
+      logger.error('Failed to delete document from Elasticsearch:', {
+        documentId,
+        error: error instanceof Error ? error.message : String(error)
+      });
+      throw error;
+    }
+  }
+
+  public async updateDocument(documentId: string, updateData: Partial<any>): Promise<void> {
+    try {
+      await this.client.update({
+        index: this.indexName,
+        id: documentId,
+        body: {
+          doc: updateData
+        },
+        refresh: 'true'
+      });
+
+      logger.info('Document updated in Elasticsearch', { documentId });
+    } catch (error) {
+      logger.error('Failed to update document in Elasticsearch:', {
+        documentId,
+        error: error instanceof Error ? error.message : String(error)
+      });
+      throw error;
+    }
+  }
+
+  public async getAggregations(): Promise<any> {
+    try {
+      const response = await this.client.search({
+        index: this.indexName,
+        body: {
+          size: 0,
+          aggs: {
+            categories: {
+              terms: {
+                field: 'category',
+                size: 20
+              }
+            },
+            upload_timeline: {
+              date_histogram: {
+                field: 'uploadedAt',
+                calendar_interval: 'month'
+              }
+            },
+            file_types: {
+              terms: {
+                field: 'fileType',
+                size: 10
+              }
+            }
+          }
+        }
+      });
+
+      return response.body.aggregations;
+    } catch (error) {
+      logger.error('Failed to get aggregations:', error);
+      throw error;
+    }
+  }
+}
+
+const elasticsearchService = new ElasticsearchService();
+
+export const connectElasticsearch = async (): Promise<void> => {
+  await elasticsearchService.connect();
+};
+
+export { elasticsearchService };
+export default elasticsearchService;
