@@ -364,3 +364,186 @@ router.get('/:id', async (req: AuthenticatedRequest, res) => {
     if (document.tags) {
       document.tags = JSON.parse(document.tags);
     }
+
+    res.json({ document });
+
+  } catch (error) {
+    logger.error('Failed to fetch document:', error);
+    res.status(500).json({
+      error: 'Failed to fetch document'
+    });
+  }
+});
+
+/**
+ * PUT /api/documents/:id
+ * Update document metadata
+ */
+router.put('/:id',
+  validateRequest(documentSchemas.update),
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const { id } = req.params;
+      const { title, description, tags } = req.body;
+      const userId = req.user!.id;
+
+      const result = await query(`
+        UPDATE documents
+        SET title = $1, description = $2, tags = $3, updated_at = NOW()
+        WHERE id = $4 AND uploaded_by = $5
+        RETURNING *
+      `, [
+        title,
+        description,
+        tags ? JSON.stringify(tags) : null,
+        id,
+        userId
+      ]);
+
+      if (result.rows.length === 0) {
+        return res.status(404).json({
+          error: 'Document not found'
+        });
+      }
+
+      // Create audit log entry
+      await query(`
+        INSERT INTO audit_logs (document_id, user_id, action, details)
+        VALUES ($1, $2, $3, $4)
+      `, [
+        id,
+        userId,
+        'document_updated',
+        JSON.stringify({ title, description, tags })
+      ]);
+
+      // Update in Elasticsearch
+      try {
+        await elasticsearchService.updateDocument(id, {
+          title,
+          tags: tags || []
+        });
+      } catch (esError) {
+        logger.warn('Failed to update document in Elasticsearch:', esError);
+      }
+
+      res.json({
+        message: 'Document updated successfully',
+        document: result.rows[0]
+      });
+
+    } catch (error) {
+      logger.error('Failed to update document:', error);
+      res.status(500).json({
+        error: 'Failed to update document'
+      });
+    }
+  }
+);
+
+/**
+ * DELETE /api/documents/:id
+ * Delete document
+ */
+router.delete('/:id',
+  authorize(['admin', 'lawyer']),
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const { id } = req.params;
+      const userId = req.user!.id;
+
+      const documentResult = await query(
+        'SELECT s3_key FROM documents WHERE id = $1 AND uploaded_by = $2',
+        [id, userId]
+      );
+
+      if (documentResult.rows.length === 0) {
+        return res.status(404).json({
+          error: 'Document not found'
+        });
+      }
+
+      const s3Key = documentResult.rows[0].s3_key;
+
+      // Delete from database
+      await query('DELETE FROM documents WHERE id = $1', [id]);
+
+      // Delete from S3
+      try {
+        await s3Service.deleteFile(s3Key);
+      } catch (s3Error) {
+        logger.warn('Failed to delete file from S3:', s3Error);
+      }
+
+      // Delete from Elasticsearch
+      try {
+        await elasticsearchService.deleteDocument(id);
+      } catch (esError) {
+        logger.warn('Failed to delete document from Elasticsearch:', esError);
+      }
+
+      // Create audit log entry
+      await query(`
+        INSERT INTO audit_logs (document_id, user_id, action, details)
+        VALUES ($1, $2, $3, $4)
+      `, [
+        id,
+        userId,
+        'document_deleted',
+        JSON.stringify({ s3Key })
+      ]);
+
+      res.json({
+        message: 'Document deleted successfully'
+      });
+
+    } catch (error) {
+      logger.error('Failed to delete document:', error);
+      res.status(500).json({
+        error: 'Failed to delete document'
+      });
+    }
+  }
+);
+
+/**
+ * GET /api/documents/:id/download
+ * Download document file
+ */
+router.get('/:id/download', async (req: AuthenticatedRequest, res) => {
+  try {
+    const { id } = req.params;
+    const userId = req.user!.id;
+
+    const result = await query(`
+      SELECT s3_key, file_name, mime_type
+      FROM documents
+      WHERE id = $1 AND uploaded_by = $2
+    `, [id, userId]);
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        error: 'Document not found'
+      });
+    }
+
+    const { s3_key, file_name, mime_type } = result.rows[0];
+    
+    // Get signed URL for download
+    const downloadUrl = await s3Service.getSignedUrl(s3_key, 3600); // 1 hour expiry
+    
+    res.json({
+      downloadUrl,
+      fileName: file_name,
+      mimeType: mime_type
+    });
+
+  } catch (error) {
+    logger.error('Failed to generate download URL:', error);
+    res.status(500).json({
+      error: 'Failed to generate download URL'
+    });
+  }
+});
+
+export default router;
